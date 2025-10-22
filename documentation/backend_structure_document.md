@@ -1,179 +1,215 @@
-# Backend Structure Document
+# auto-student-attendance Backend Structure Document
 
-This document outlines the backend architecture, hosting, and infrastructure for the **codeguide-starter** project. It uses plain language so anyone can understand how the backend is set up and how it supports the application.
+This document explains, in clear everyday language, how the backend of the Automated Student Attendance System is built, hosted, and maintained. Anyone reading it—technical or not—will understand how data flows, where it lives, and how the system stays secure and reliable.
+
+---
 
 ## 1. Backend Architecture
 
-- **Framework and Design Pattern**
-  - We use **Next.js API Routes** to handle all server-side logic. These routes live alongside the frontend code in the same repository, making development and deployment simpler.
-  - The backend follows a **layered pattern**:
-    1. **API Layer**: Receives requests (login, registration, data fetch).  
-    2. **Service Layer**: Contains the core business logic (user validation, password hashing).  
-    3. **Data Access Layer**: Talks to the database via a simple ORM (e.g., Prisma or TypeORM).
+Our backend is built on **Next.js API routes** and **Server Components**, using a layered approach to keep things organized and easy to maintain:
 
-- **Scalability**
-  - Stateless API routes can scale horizontally—new instances can spin up on demand.  
-  - We can add caching or a message queue (e.g., Redis or RabbitMQ) without changing the core code.
+• Presentation Layer (API Routes): Handles incoming HTTP requests (for example, sign-in requests or scan data).  
+• Service/Business Logic Layer (`lib/`): Contains utility functions and rules, such as determining whether a scan is "IN" or "OUT," calculating lateness, and enforcing role permissions.  
+• Data Access Layer (Drizzle ORM): Manages all interactions with the PostgreSQL database, using type-safe models and queries.
 
-- **Maintainability**
-  - Code for each feature is grouped by route (authentication, dashboard).  
-  - A service layer separates complex logic from request handling.
+Key benefits:
 
-- **Performance**
-  - Lightweight Node.js handlers keep response times low.  
-  - Future use of database connection pooling and Redis for caching repeated queries.
+• Scalability:  
+  – Next.js API routes run as serverless functions (on Vercel), automatically scaling up or down based on demand.  
+  – Database connection pooling (managed by Drizzle) handles many concurrent connections.  
+• Maintainability:  
+  – Clear separation of concerns (controllers, services, models).  
+  – TypeScript and Drizzle’s type safety reduce bugs.  
+• Performance:  
+  – Server Components fetch and aggregate data on the server, sending only the final HTML/JSON to the client.  
+  – Built-in caching and incremental data loading options in Next.js speed up repeat requests.
+
+---
 
 ## 2. Database Management
 
-- **Database Choice**
-  - We recommend **PostgreSQL** for structured data and reliable transactions.  
-  - In-memory caching can be added later with **Redis** for session tokens or frequently read data.
+We use a relational database (PostgreSQL) for reliability, strong data integrity, and powerful reporting queries:
 
-- **Data Storage and Access**
-  - Use an ORM like **Prisma** or **TypeORM** to map JavaScript/TypeScript objects to database tables.
-  - Connection pooling ensures efficient use of database connections under load.
-  - Migrations track schema changes over time, keeping development, staging, and production in sync.
+• Type: SQL (relational)  
+• System: PostgreSQL (hosted as a managed service—e.g., AWS RDS, Heroku Postgres, or DigitalOcean Managed Postgres)  
+• ORM: Drizzle ORM (type-safe, code-first schema definitions)
 
-- **Data Practices**
-  - Passwords are never stored in plain text—they are salted and hashed with **bcrypt** before saving.
-  - All outgoing data is typed and validated to prevent malformed records.
+Data handling practices:
+
+• Schemas and tables are defined in `db/schema.ts` using Drizzle.  
+• Migrations are tracked and applied automatically when the application deploys, ensuring schema changes stay in sync.  
+• Connection pooling prevents overload by reusing database connections.  
+• Backups and point-in-time recovery are configured on the managed database service.
+
+---
 
 ## 3. Database Schema
 
-### Human-Readable Format
+**Human-Readable Overview**
 
-- **Users**
-  - **id**: Unique identifier  
-  - **email**: User’s email address (unique)  
-  - **password_hash**: Securely hashed password  
-  - **created_at**: Account creation timestamp
+• users: Stores admin and teacher accounts.  
+  – id, email, hashed_password, role ("admin" or "teacher"), created_at  
+• students: Records student information.  
+  – id, name, class_id, created_at  
+• classes: Defines class groups.  
+  – id, name, created_at  
+• attendance_records: Logs each scan.  
+  – id, student_id, timestamp, type ("IN" or "OUT")
 
-- **Sessions**
-  - **id**: Unique session record  
-  - **user_id**: Links to a user  
-  - **token**: Random string for authentication  
-  - **expires_at**: When the token stops working  
-  - **created_at**: When the session was created
+**PostgreSQL Schema (SQL)**
 
-- **DashboardItems** *(optional for dynamic data)*
-  - **id**: Unique record  
-  - **title**: Item title  
-  - **content**: Item details  
-  - **created_at**: When the item was added
-
-### SQL Schema (PostgreSQL)
 ```sql
--- Users table
 CREATE TABLE users (
   id SERIAL PRIMARY KEY,
-  email VARCHAR(255) UNIQUE NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  created_at TIMESTAMPTZ DEFAULT now()
+  email TEXT UNIQUE NOT NULL,
+  hashed_password TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin', 'teacher')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Sessions table
-CREATE TABLE sessions (
+CREATE TABLE classes (
   id SERIAL PRIMARY KEY,
-  user_id INT REFERENCES users(id) ON DELETE CASCADE,
-  token VARCHAR(255) UNIQUE NOT NULL,
-  expires_at TIMESTAMPTZ NOT NULL,
-  created_at TIMESTAMPTZ DEFAULT now()
+  name TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Dashboard items table
-CREATE TABLE dashboard_items (
+CREATE TABLE students (
   id SERIAL PRIMARY KEY,
-  title TEXT NOT NULL,
-  content TEXT,
-  created_at TIMESTAMPTZ DEFAULT now()
+  name TEXT NOT NULL,
+  class_id INTEGER REFERENCES classes(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE attendance_records (
+  id SERIAL PRIMARY KEY,
+  student_id INTEGER REFERENCES students(id) ON DELETE CASCADE,
+  timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  type TEXT NOT NULL CHECK (type IN ('IN', 'OUT'))
 );
 ```  
 
+---
+
 ## 4. API Design and Endpoints
 
-- **Approach**: We follow a **RESTful** style, grouping related endpoints under `/api` directories.
+We follow a RESTful style using Next.js API routes. All endpoints expect and return JSON.
 
-- **Key Endpoints**
-  - `POST /api/auth/register`  
-    • Accepts `{ email, password }`  
-    • Creates a new user and issues a session token  
-  - `POST /api/auth/login`  
-    • Accepts `{ email, password }`  
-    • Verifies credentials and returns a session token  
-  - `POST /api/auth/logout`  
-    • Invalidates the session token on the server  
-  - `GET /api/dashboard/data`  
-    • Requires a valid session  
-    • Returns user-specific data or dashboard items  
+### Authentication
+• **POST** /api/auth/sign-up  
+  – Create new admin or teacher account  
+• **POST** /api/auth/sign-in  
+  – Validate credentials, start a session  
+• **GET** /api/auth/session  
+  – Check current user’s session and role
 
-- **Communication**
-  - Frontend sends JSON requests; backend replies with JSON and appropriate HTTP status codes.  
-  - Protected routes check for a valid session token (in cookies or Authorization header).
+### Attendance Capture
+• **POST** /api/scan  
+  – Body: `{ studentId: number }`  
+  – Validates student, checks last record for today, decides "IN" or "OUT," inserts new attendance_records entry  
+  – Returns `{ status: 'IN'|'OUT', timestamp }` or error codes for invalid scans
+
+### Reporting and Management
+• **GET** /api/reports/daily?date=YYYY-MM-DD  
+  – Fetches all attendance_records for that date, joined with student and class data  
+• **GET** /api/reports/monthly?year=YYYY&month=MM  
+  – Aggregated daily summaries for the month  
+• **POST** /api/students  
+  – Create a new student record  
+• **GET** /api/students  
+  – List students (with optional class filter)  
+• **PUT** /api/students/:id  
+  – Update student data  
+• **DELETE** /api/students/:id  
+  – Delete a student  
+• **CRUD** endpoints similarly available for `/api/classes`
+
+Each endpoint has input validation (via Zod) and role checks (via Better Auth) to ensure only authorized users perform sensitive actions.
+
+---
 
 ## 5. Hosting Solutions
 
-- **Cloud Provider**:  
-  - **Vercel** (recommended) offers seamless Next.js deployments, auto-scaling, and built-in CDN.  
-  - Alternatively, **Netlify** or any Node.js-capable host will work.
+• **Platform**: Vercel (Serverless Functions + CDN + Edge Network)  
+  – Automatic scaling: handles varying traffic without manual intervention  
+  – Built-in CDN: static assets and API responses are cached globally for low latency  
+  – Zero-config deployments from GitHub branches/PRs
 
-- **Benefits**
-  - **Reliability**: Global servers and failover across regions.  
-  - **Scalability**: Auto-scale serverless functions based on traffic.  
-  - **Cost-Effectiveness**: Pay-per-use model means low cost for small projects.
+• **Database Hosting**: Managed PostgreSQL (e.g., AWS RDS)  
+  – Automatic backups and replication  
+  – Encryption at rest and in transit  
+
+• **Containerization (Development)**: Docker  
+  – Ensures consistent local environments  
+  – Facilitates on-prem or alternative cloud deployment if needed
+
+---
 
 ## 6. Infrastructure Components
 
-- **Load Balancer**
-  - Provided by the hosting platform—distributes API requests across function instances.
+Although Vercel abstracts much of the infrastructure, the following components work together behind the scenes:
 
-- **CDN (Content Delivery Network)**
-  - Vercel’s global edge network caches static assets (CSS, JS, images) for faster page loads.
+• **Load Balancers**: Vercel automatically routes requests to healthy edge nodes and serverless function instances.  
+• **Content Delivery Network (CDN)**: Distributes static assets and API route responses to edge locations worldwide.  
+• **Caching**:
+  – Next.js ISR (Incremental Static Regeneration) and Edge Caching for read-heavy endpoints (e.g., daily reports).  
+  – Browser-level caching via cache headers.
 
-- **Caching**
-  - **Redis** (optional) for session storage or caching dashboard queries to reduce database load.
+• **Database Replicas**: Read replicas (provided by the managed service) can offload heavy reporting queries, keeping write performance smooth.
 
-- **Object Storage**
-  - For file uploads or backups, integrate with AWS S3 or similar services.
-
-- **Message Queue**
-  - In future, use **RabbitMQ** or **Kafka** for background tasks (e.g., email notifications).
+---
 
 ## 7. Security Measures
 
-- **Authentication & Authorization**
-  - Passwords hashed with **bcrypt** and salted.  
-  - Session tokens stored in secure, HttpOnly cookies or Authorization headers.  
-  - Protected endpoints verify tokens before proceeding.
+We protect data and user privacy with multiple layers:
 
-- **Data Encryption**
-  - **HTTPS/TLS** encrypts data in transit.  
-  - Database connections use SSL to encrypt data between the app and the database.
+• **Authentication & Authorization**:
+  – Better Auth library manages secure, http-only cookies for sessions.  
+  – Role-based access controls at both route and query levels (teachers see only their classes; admins see all).  
+• **Input Validation**:
+  – Zod schemas validate all incoming JSON bodies to prevent malformed or malicious data.  
+• **Encryption**:
+  – HTTPS/TLS enforced on all endpoints (Vercel provides certificates automatically).  
+  – Managed DB encrypts data at rest and in transit.  
+• **Environment Variables**:
+  – Secrets (DB connection strings, JWT keys) are stored outside code in Vercel/GitHub secrets.  
+• **Secure Coding Practices**:
+  – ESLint and Prettier enforce code style and catch common security issues (injection, unsafe calls).  
+  – Regular dependency audits to patch vulnerabilities.
 
-- **Input Validation**
-  - Every incoming request is validated (e.g., valid email format, password length) to prevent SQL injection or other attacks.
-
-- **Web Security Best Practices**
-  - Enable **CORS** policies to limit allowed origins.  
-  - Use **CSRF tokens** or same-site cookies to prevent cross-site requests.  
-  - Set secure headers with **Helmet** or a similar middleware.
+---
 
 ## 8. Monitoring and Maintenance
 
-- **Performance Monitoring**
-  - Integrate **Sentry** or **LogRocket** for real-time crash reporting and performance tracing.  
-  - Use Vercel’s built-in analytics to track request latencies and error rates.
+To keep the system healthy and performant:
 
-- **Logging**
-  - Structured logs (JSON) for all API requests and errors, shipped to a log management service like **Datadog** or **Logflare**.
+• **Logging & Error Tracking**:
+  – Vercel Function Logs for API errors and performance metrics.  
+  – Sentry (or Logflare) integrated for real-time error alerts and stack traces.  
+• **Performance Monitoring**:
+  – Vercel Analytics (latency, throughput).  
+  – Database metrics (CPU, connections, query times) via the managed DB dashboard.
 
-- **Health Checks**
-  - Define a `/health` endpoint that returns a 200 status if the service is up and the database is reachable.
+• **Automated Testing**:
+  – **Unit Tests** for utility functions (attendance logic, date calculations).  
+  – **Integration Tests** for critical API flows (scan endpoint, auth).  
+  – **End-to-End Tests** (Playwright or Cypress) simulate admin workflows.
 
-- **Maintenance Strategies**
-  - Automated migrations run on deploy to keep the database schema up to date.  
-  - Scheduled dependency audits and security scans (e.g., `npm audit`).
-  - Regular backups of the database (daily or weekly depending on usage).
+• **CI/CD**:
+  – GitHub Actions run tests, lint, build, and deploy to Vercel on every push to `main`.  
+  – Migration checks ensure database schema is up-to-date before deploy.
+
+• **Backups & Disaster Recovery**:
+  – Automated daily snapshots of the database.  
+  – Rollback plans for quick recovery in case of issues.
+
+---
 
 ## 9. Conclusion and Overall Backend Summary
 
-The backend for **codeguide-starter** is built on Next.js API Routes and Node.js, paired with PostgreSQL for data and optional Redis for caching. It follows a clear layered architecture that keeps code easy to maintain and extend. With RESTful endpoints for authentication and data, secure practices like password hashing and HTTPS, and hosting on Vercel for scalability and global performance, this setup meets the project’s goals for a fast, secure, and developer-friendly foundation. Future enhancements—such as background job queues, advanced monitoring, or richer data models—can be added without disrupting the core structure.
+The backend of the **auto-student-attendance** system is a modern, scalable, and secure setup built on Next.js and PostgreSQL. It uses best practices like type-safe schemas, serverless functions, managed hosting, and layered architecture to deliver reliable real-time attendance capture and powerful reporting. By combining Drizzle ORM, Better Auth, and Vercel’s infrastructure, the system ensures:
+
+• **High Reliability**: Automatic scaling and managed services reduce downtime.  
+• **Strong Security**: End-to-end encryption, role-based access, and rigorous validation protect student data.  
+• **Easy Maintenance**: Clear code separation, automated tests, and CI/CD pipelines make updates and feature additions straightforward.
+
+This backend foundation meets the project’s goals—handling millions of scans, providing interactive dashboards, and keeping data safe—while remaining flexible for future growth or customization.
